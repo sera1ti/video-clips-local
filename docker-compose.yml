@@ -1,0 +1,137 @@
+services:
+  redis:
+    image: redis:7-alpine
+    # No host port: 6379 is already taken on this machine.
+    # Containers reach Redis via the compose network hostname `redis`.
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    ports:
+      - "${API_PORT:-18000}:8000"
+    dns:
+      - 1.1.1.1
+      - 8.8.8.8
+    env_file:
+      - .env
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+      DATABASE_URL: sqlite+aiosqlite:///./data/app.db
+      DATA_DIR: /app/data
+      DOWNLOADS_DIR: /app/data/downloads
+      CLIPS_DIR: /app/data/clips
+      TEMP_DIR: /app/data/temp
+    volumes:
+      - ./data:/app/data
+    depends_on:
+      redis:
+        condition: service_healthy
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+
+  worker:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    dns:
+      - 1.1.1.1
+      - 8.8.8.8
+    env_file:
+      - .env
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+      DATABASE_URL: sqlite+aiosqlite:///./data/app.db
+      DATA_DIR: /app/data
+      DOWNLOADS_DIR: /app/data/downloads
+      CLIPS_DIR: /app/data/clips
+      TEMP_DIR: /app/data/temp
+    volumes:
+      - ./data:/app/data
+    depends_on:
+      redis:
+        condition: service_healthy
+    command: celery -A app.workers.tasks worker --loglevel=info --concurrency=1
+
+  beat:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    dns:
+      - 1.1.1.1
+      - 8.8.8.8
+    env_file:
+      - .env
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+      DATABASE_URL: sqlite+aiosqlite:///./data/app.db
+      DATA_DIR: /app/data
+      DOWNLOADS_DIR: /app/data/downloads
+      CLIPS_DIR: /app/data/clips
+      TEMP_DIR: /app/data/temp
+    volumes:
+      - ./data:/app/data
+    depends_on:
+      redis:
+        condition: service_healthy
+      worker:
+        condition: service_started
+    command: celery -A app.workers.tasks beat --loglevel=info
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args:
+        VITE_API_URL: ""
+    ports:
+      - "${WEB_PORT:-15173}:80"
+    depends_on:
+      - api
+
+  worker-gpu:
+    profiles: ["gpu"]
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile.gpu
+    env_file:
+      - .env
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+      DATABASE_URL: sqlite+aiosqlite:///./data/app.db
+      WHISPER_DEVICE: cuda
+      WHISPER_COMPUTE_TYPE: float16
+      DATA_DIR: /app/data
+      DOWNLOADS_DIR: /app/data/downloads
+      CLIPS_DIR: /app/data/clips
+      TEMP_DIR: /app/data/temp
+    volumes:
+      - ./data:/app/data
+    depends_on:
+      redis:
+        condition: service_healthy
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    command: celery -A app.workers.tasks worker --loglevel=info --concurrency=1
+
+volumes:
+  redis_data:
